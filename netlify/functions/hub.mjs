@@ -284,23 +284,25 @@ export default async (req, context) => {
       const hierarchy = structuredClone(settings.hierarchy || { projects: [] });
       let project = hierarchy.projects.find(p => p.id === 'p_events') || hierarchy.projects[0];
       const created = [];
-      for (const e of list) {
-        const d = new Date(`${e.first}T12:00:00`);
+      const failed = [];
+      for (const e of list) { try {
+        const dated = /^\d{4}-\d{2}-\d{2}$/.test(e.first || '');
+        const d = dated ? new Date(`${e.first}T12:00:00`) : new Date();
         const year = String(d.getFullYear());
         let folder = project.folders.find(f => f.name === year);
         if (!folder) { folder = { id: `f_${year}`, name: year, lists: [] }; project.folders.push(folder); }
-        const listName = `${MONTHS[d.getMonth()]} ${year.slice(2)}`;
+        const listName = dated ? `${MONTHS[d.getMonth()]} ${year.slice(2)}` : 'NO DATE';
         let lst = folder.lists.find(l => l.name === listName);
-        if (!lst) { lst = { id: `l_${year}_${d.getMonth() + 1}`, name: listName }; folder.lists.push(lst); }
+        if (!lst) { lst = { id: dated ? `l_${year}_${d.getMonth() + 1}` : `l_${year}_nodate`, name: listName }; folder.lists.push(lst); }
         const meta = await metaobjectFields(e.gids[0]);
         const capacity = Number(Object.entries(meta).find(([k]) => /capacity|seats|spots|max/i.test(k))?.[1]) || null;
         const v = parseVenue(e.venue_address);
         const name = v.city ? `${v.city}, ${v.province}` : (e.products[0] || 'Shopify event').replace(/^.* in /, '');
-        const sessions = e.sessions.map(s => ({ date: s.date, time: s.time, capacity }));
+        const sessions = e.sessions.filter(s => s.date).map(s => ({ date: s.date, time: s.time, capacity }));
         const props = {
           name, event_code: await nextEventCode(ghl, { ...settings, id_counter: (await loadSettings(ghl)).s.id_counter }, settingIds, user),
           project_id: project.id, folder_id: folder.id, list_id: lst.id, team_id: settings.teams?.[0]?.id || '',
-          status: 'live', start_date: e.first, end_date: e.last, capacity: capacity || undefined,
+          status: 'live', start_date: dated ? e.first : undefined, end_date: /^\d{4}-\d{2}-\d{2}$/.test(e.last || '') ? e.last : undefined, capacity: capacity || undefined,
           sessions_json: JSON.stringify(sessions), venue_address: e.venue_address, ...v,
           shopify_event_gid: e.gids.join(','), archived: 'false',
           venue_notes: `Imported from Shopify. Products: ${e.products.join(', ')}`,
@@ -310,9 +312,9 @@ export default async (req, context) => {
         const evId = (r.record || r).id;
         await refreshEventSales(ghl, { id: evId, properties: props });
         created.push(evId);
-      }
+      } catch (err) { failed.push(`${e.venue_address || e.id}: ${err.message.slice(0, 200)}`); } }
       await saveSetting(ghl, settingIds, 'hierarchy', hierarchy, user.id);
-      return json({ created: created.length });
+      return json({ created: created.length, failed });
     }
 
     return fail('Not found', 404);
