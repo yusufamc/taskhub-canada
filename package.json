@@ -1,0 +1,10 @@
+{
+  "name": "taskhub-canada",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Art Masterclass Canada Task Hub running inside GoHighLevel",
+  "dependencies": {
+    "crypto-js": "^4.2.0"
+  }
+}
