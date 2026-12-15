@@ -266,7 +266,7 @@ function openEvent(ev) {
         <div class="row"><div class="f"><label>Venue contact name</label><input id="vc_name" value="${esc(S.venues.find(v => v.id === d.venue_id)?.contact_name || '')}"></div><div class="f"><label>Email</label><input id="vc_email" value="${esc(S.venues.find(v => v.id === d.venue_id)?.contact_email || '')}"></div><div class="f"><label>Phone</label><input id="vc_phone" value="${esc(S.venues.find(v => v.id === d.venue_id)?.contact_phone || '')}"></div></div>
         <div class="hint">Saved to the venue archive and to GHL as a contact tagged “venue contact”.</div></div>
       <div class="box"><h5>Notes & links</h5>${F('venue_notes', 'Venue notes', 'textarea')}${F('event_link', 'Event link')}${F('global_link', 'Global link')}${F('drive_folder_url', 'Google Drive folder (files)')}</div>
-      <div class="box"><h5>Shopify</h5><div class="f"><label>Linked Shopify event</label><input data-k="shopify_event_gid" value="${esc(d.shopify_event_gid || '')}" placeholder="gid://shopify/Metaobject/…"></div>
+      <div class="box"><h5>Shopify</h5><div class="f"><label>Linked Shopify events (one per session slot)</label><textarea data-k="shopify_event_gid" placeholder="gid://shopify/Metaobject/…, gid://shopify/Metaobject/…">${esc(d.shopify_event_gid || '')}</textarea></div>
         <button class="btn sm" id="pickshop">Choose from Shopify events…</button><div id="shoplist"></div>
         <div class="hint">Linking lets the Task Hub count tickets per session from real Shopify orders.</div></div>
     </div>`;
@@ -282,7 +282,7 @@ function openEvent(ev) {
     const pcCheck = () => { const v = tb.querySelector('[data-k="postal_code"]').value.trim(); $('#pcmsg').innerHTML = !v ? '' : /^[A-Z]\d[A-Z]\s?\d[A-Z]\d$/i.test(v) ? '<span class="okt">✓ Postal code format looks good</span>' : '<span class="err">Postal code should look like A1A 1A1</span>'; };
     tb.querySelector('[data-k="postal_code"]').oninput = pcCheck; pcCheck();
     $('#pickshop').onclick = async () => { $('#shoplist').innerHTML = '<p class="sub">Loading Shopify events…</p>'; S.shopifyEvents ||= await api('shopify-events');
-      $('#shoplist').innerHTML = `<select id="shopsel" class="f" style="width:100%;margin-top:6px"><option value="">— choose —</option>${S.shopifyEvents.map(e => `<option value="${e.gid}">${esc(e.venue_address?.split(',').slice(0, 2).join(','))} · ${e.first}${e.last !== e.first ? ' → ' + e.last : ''} · ${e.sold} sold${e.linked ? ' (linked)' : ''}</option>`).join('')}</select>`;
+      $('#shoplist').innerHTML = `<select id="shopsel" class="f" style="width:100%;margin-top:6px"><option value="">— choose —</option>${S.shopifyEvents.map(e => `<option value="${e.gids.join(',')}">${esc(e.venue_address?.split(',').slice(0, 2).join(','))} · ${e.first}${e.last !== e.first ? ' → ' + e.last : ''} · ${e.sessions.length} sessions · ${e.sold} sold${e.linked ? ' (linked)' : ''}</option>`).join('')}</select>`;
       $('#shopsel').onchange = ev => { tb.querySelector('[data-k="shopify_event_gid"]').value = ev.target.value; }; };
   }
 
@@ -397,12 +397,12 @@ async function renderImport() {
   const today = new Date().toISOString().slice(0, 10);
   const list = S.shopifyEvents.filter(e => !e.linked && (e.last || '') >= today);
   $('#main').innerHTML = `<div class="top"><h2>Import from Shopify</h2><button class="btn primary" id="imp">Import selected</button></div><div class="content page">
-    <p class="sub">Upcoming Shopify events that aren't in the Task Hub yet. Importing creates an event in Events → year → month, linked to Shopify so tickets are counted per session.</p>
-    <table class="grid"><thead><tr><th><input type="checkbox" id="all"></th><th>Venue</th><th>Dates</th><th>Sessions</th><th>Sold</th><th>Products</th></tr></thead><tbody>${list.map(e => `<tr><td><input type="checkbox" data-gid="${e.gid}"></td><td>${esc(e.venue_address)}</td><td>${e.first}${e.last !== e.first ? ' → ' + e.last : ''}</td><td>${e.sessions.map(s => `${s.date} ${s.time} <b>${s.sold}</b>`).join('<br>')}</td><td><b>${e.sold}</b></td><td class="sub">${e.products.map(esc).join('<br>')}</td></tr>`).join('') || '<tr><td colspan="6" class="sub">Everything upcoming is already imported.</td></tr>'}</tbody></table></div>`;
+    <p class="sub">Upcoming pop-ups from Shopify that aren't in the Task Hub yet. Shopify sessions at the same venue within 3 days are grouped into one pop-up. Importing creates an event in Events → year → month, linked to all its Shopify sessions so tickets are counted per session.</p>
+    <table class="grid"><thead><tr><th><input type="checkbox" id="all"></th><th>Venue</th><th>Dates</th><th>Sessions</th><th>Sold</th><th>Products</th></tr></thead><tbody>${list.map(e => `<tr><td><input type="checkbox" data-gid="${e.id}"></td><td>${esc(e.venue_address || e.products[0])}</td><td>${e.first}${e.last !== e.first ? ' → ' + e.last : ''}</td><td>${e.sessions.map(s => `${s.date} ${s.time} <b>${s.sold}</b>`).join('<br>')}</td><td><b>${e.sold}</b></td><td class="sub">${e.products.map(esc).join('<br>')}</td></tr>`).join('') || '<tr><td colspan="6" class="sub">Everything upcoming is already imported.</td></tr>'}</tbody></table></div>`;
   $('#all').onchange = e => $('#main').querySelectorAll('[data-gid]').forEach(c => c.checked = e.target.checked);
   $('#imp').onclick = async () => { const gids = [...$('#main').querySelectorAll('[data-gid]:checked')].map(c => c.dataset.gid); if (!gids.length) return toast('Select events first');
     $('#imp').textContent = `Importing ${gids.length}…`; $('#imp').disabled = true;
-    let done = 0; for (let i = 0; i < gids.length; i += 5) { const r = await api('shopify-import', { method: 'POST', body: { gids: gids.slice(i, i + 5) } }); done += r.created; $('#imp').textContent = `Imported ${done}/${gids.length}…`; }
+    let done = 0; for (let i = 0; i < gids.length; i += 5) { const r = await api('shopify-import', { method: 'POST', body: { ids: gids.slice(i, i + 5) } }); done += r.created; $('#imp').textContent = `Imported ${done}/${gids.length}…`; }
     const b = await api('bootstrap'); S.settings = b.settings; await loadEvents(); S.shopifyEvents = null; toast(`Imported ${done} events`); S.page = 'hub'; S.listId = null; render(); };
 }
 

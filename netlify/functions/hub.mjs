@@ -2,7 +2,7 @@
 import { GHL, objKey } from '../../lib/ghl.mjs';
 import { env } from '../../lib/env.mjs';
 import { currentUser, decryptGhlUser, signSession, access, canSeeEvent } from '../../lib/auth.mjs';
-import { refreshEventSales, bookingsForGid, mergeSales, safeJson } from '../../lib/sales.mjs';
+import { refreshEventSales, bookingsForGids, mergeSales, safeJson, gidList } from '../../lib/sales.mjs';
 import { shopifyGql } from '../../lib/shopify.mjs';
 
 const O = { events: objKey('events'), subtasks: objKey('subtasks'), activity: objKey('activity'), venues: objKey('venues'), locations: objKey('recommended_locations'), settings: objKey('hub_settings'), bookings: objKey('bookings') };
@@ -71,20 +71,40 @@ async function venueContact(ghl, v) {
   return r.contact?.id || r.id || null;
 }
 
-// ---------- Shopify events (distinct events found in bookings) ----------
+// ---------- Shopify events → pop-ups ----------
+// In Shopify each session slot is its own event (metaobject). A pop-up = the same venue on dates
+// no more than 3 days apart, so we group slots into pop-ups for import and linking.
 async function shopifyEvents(ghl) {
   const all = await ghl.allRecords(O.bookings);
-  const map = new Map();
+  const slots = new Map();
   for (const r of all) {
     const b = r.properties || {};
     if (!b.event_gid) continue;
-    const e = map.get(b.event_gid) || { gid: b.event_gid, products: new Set(), venue_address: b.venue_address, bookings: [] };
-    e.products.add(b.product_title); e.bookings.push(b);
-    map.set(b.event_gid, e);
+    const e = slots.get(b.event_gid) || { gid: b.event_gid, products: new Set(), venue_address: b.venue_address || '', handle: b.product_handle, bookings: [] };
+    e.products.add(b.product_title); if (!e.venue_address && b.venue_address) e.venue_address = b.venue_address; e.bookings.push(b);
+    slots.set(b.event_gid, e);
   }
-  return [...map.values()].map(e => {
-    const { sessions, total } = mergeSales([], e.bookings, null);
-    return { gid: e.gid, products: [...e.products], venue_address: e.venue_address, sessions, sold: total, first: sessions[0]?.date, last: sessions.at(-1)?.date };
+  const bySite = {};
+  for (const e of slots.values()) {
+    const dates = e.bookings.map(b => b.date_key).filter(Boolean).sort();
+    e.first = dates[0] || ''; e.last = dates.at(-1) || '';
+    const site = (e.venue_address || e.handle || e.gid).toLowerCase().replace(/\s+/g, ' ');
+    (bySite[site] ||= []).push(e);
+  }
+  const popups = [];
+  for (const list of Object.values(bySite)) {
+    list.sort((a, b) => a.first.localeCompare(b.first));
+    let cur = null;
+    for (const e of list) {
+      const gap = cur ? (new Date(e.first) - new Date(cur.last)) / 864e5 : Infinity;
+      if (!cur || gap > 3) { cur = { slots: [], first: e.first, last: e.last }; popups.push(cur); }
+      cur.slots.push(e); if (e.last > cur.last) cur.last = e.last;
+    }
+  }
+  return popups.map(p => {
+    const bookings = p.slots.flatMap(s => s.bookings);
+    const { sessions, total } = mergeSales([], bookings, null);
+    return { id: p.slots[0].gid, gids: p.slots.map(s => s.gid), products: [...new Set(p.slots.flatMap(s => [...s.products]))], venue_address: p.slots.find(s => s.venue_address)?.venue_address || '', sessions, sold: total, first: p.first, last: p.last };
   }).sort((a, b) => String(a.first).localeCompare(String(b.first)));
 }
 
@@ -148,7 +168,7 @@ export default async (req, context) => {
       }
       if (req.method === 'GET' && id && sub === 'bookings') {
         const ev = flat((await ghl.getRecord(O.events, id)).record);
-        return json(await bookingsForGid(ghl, ev.shopify_event_gid));
+        return json(await bookingsForGids(ghl, ev.shopify_event_gid));
       }
       if (req.method === 'POST' && id && sub === 'refresh-sales') {
         const rec = (await ghl.getRecord(O.events, id)).record;
@@ -254,13 +274,13 @@ export default async (req, context) => {
     // ----- Shopify events → Task Hub import -----
     if (res === 'shopify-events' && req.method === 'GET') {
       const events = await ghl.allRecords(O.events);
-      const linked = new Set(events.map(e => e.properties?.shopify_event_gid).filter(Boolean));
-      return json((await shopifyEvents(ghl)).map(e => ({ ...e, linked: linked.has(e.gid) })));
+      const linked = new Set(events.flatMap(e => gidList(e.properties?.shopify_event_gid)));
+      return json((await shopifyEvents(ghl)).map(e => ({ ...e, linked: e.gids.some(g => linked.has(g)) })));
     }
     if (res === 'shopify-import' && req.method === 'POST') {
       mustAdmin();
-      const wanted = new Set(body.gids || []);
-      const list = (await shopifyEvents(ghl)).filter(e => wanted.has(e.gid));
+      const wanted = new Set(body.ids || []);
+      const list = (await shopifyEvents(ghl)).filter(e => wanted.has(e.id));
       const hierarchy = structuredClone(settings.hierarchy || { projects: [] });
       let project = hierarchy.projects.find(p => p.id === 'p_events') || hierarchy.projects[0];
       const created = [];
@@ -272,7 +292,7 @@ export default async (req, context) => {
         const listName = `${MONTHS[d.getMonth()]} ${year.slice(2)}`;
         let lst = folder.lists.find(l => l.name === listName);
         if (!lst) { lst = { id: `l_${year}_${d.getMonth() + 1}`, name: listName }; folder.lists.push(lst); }
-        const meta = await metaobjectFields(e.gid);
+        const meta = await metaobjectFields(e.gids[0]);
         const capacity = Number(Object.entries(meta).find(([k]) => /capacity|seats|spots|max/i.test(k))?.[1]) || null;
         const v = parseVenue(e.venue_address);
         const name = v.city ? `${v.city}, ${v.province}` : (e.products[0] || 'Shopify event').replace(/^.* in /, '');
@@ -282,7 +302,7 @@ export default async (req, context) => {
           project_id: project.id, folder_id: folder.id, list_id: lst.id, team_id: settings.teams?.[0]?.id || '',
           status: 'live', start_date: e.first, end_date: e.last, capacity: capacity || undefined,
           sessions_json: JSON.stringify(sessions), venue_address: e.venue_address, ...v,
-          shopify_event_gid: e.gid, archived: 'false',
+          shopify_event_gid: e.gids.join(','), archived: 'false',
           venue_notes: `Imported from Shopify. Products: ${e.products.join(', ')}`,
         };
         Object.keys(props).forEach(k => props[k] === undefined && delete props[k]);
