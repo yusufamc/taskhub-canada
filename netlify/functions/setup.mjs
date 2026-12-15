@@ -82,7 +82,7 @@ export default async (req) => {
     for (const [k, v] of Object.entries(DEFAULT_SETTINGS)) {
       if (haveKeys.has(k)) continue;
       await act(`setting ${k}`, () => ghl.createRecord(objKey('hub_settings'), {
-        setting_key: k, value_json: JSON.stringify(v), updated_by: 'setup', updated_at: new Date().toISOString(),
+        setting_key: k, value_json: JSON.stringify(v), changed_by: 'setup', updated_at: new Date().toISOString(),
       }));
     }
   } catch (e) { log.push(`settings: ${e.message}`); }
