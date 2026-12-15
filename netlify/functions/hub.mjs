@@ -74,12 +74,14 @@ async function venueContact(ghl, v) {
 // ---------- Shopify events → pop-ups ----------
 // In Shopify each session slot is its own event (metaobject). A pop-up = the same venue on dates
 // no more than 3 days apart, so we group slots into pop-ups for import and linking.
-async function shopifyEvents(ghl) {
+async function shopifyEvents(ghl, settings = {}) {
+  const exclude = (settings.import_exclude || ['7250 Keele']).map(x => x.toLowerCase()).filter(Boolean);
   const all = await ghl.allRecords(O.bookings);
   const slots = new Map();
   for (const r of all) {
     const b = r.properties || {};
     if (!b.event_gid) continue;
+    if (exclude.some(x => String(b.venue_address || '').toLowerCase().includes(x))) continue;
     const e = slots.get(b.event_gid) || { gid: b.event_gid, products: new Set(), venue_address: b.venue_address || '', handle: b.product_handle, bookings: [] };
     e.products.add(b.product_title); if (!e.venue_address && b.venue_address) e.venue_address = b.venue_address; e.bookings.push(b);
     slots.set(b.event_gid, e);
@@ -155,7 +157,7 @@ export default async (req, context) => {
     // ----- settings -----
     if (res === 'settings' && req.method === 'PUT') {
       mustAdmin();
-      if (!id || !(id in settings) && !['permissions', 'hierarchy'].includes(id)) return fail('unknown setting');
+      if (!id || !(id in settings) && !['permissions', 'hierarchy', 'import_exclude'].includes(id)) return fail('unknown setting');
       await saveSetting(ghl, settingIds, id, body.value, user.id);
       return json({ ok: true });
     }
@@ -191,8 +193,10 @@ export default async (req, context) => {
         const before = flat((await ghl.getRecord(O.events, id)).record);
         if (!canSeeEvent(acc, before)) return fail('Not allowed', 403);
         const merged = { ...before, ...body };
-        const problems = checkRequired(settings, body, merged);
-        if (problems.length) return fail(problems.join('; '));
+        const order = (settings.statuses || []).map(x => x.key);
+        const movingForward = body.status && body.status !== before.status && order.indexOf(body.status) > order.indexOf(before.status);
+        const problems = movingForward ? checkRequired(settings, body, merged) : [];
+        if (problems.length) return fail(`Can't move to this stage yet: ${problems.join('; ')}`);
         const { id: _i, _updated, event_code, ...props } = body;
         await ghl.updateRecord(O.events, id, props);
         if (body.status && body.status !== before.status) {
@@ -210,7 +214,11 @@ export default async (req, context) => {
       }
       if (req.method === 'DELETE' && id) {
         mustEdit();
-        await ghl.updateRecord(O.events, id, { archived: 'true' });
+        const ev = flat((await ghl.getRecord(O.events, id)).record);
+        if (!canSeeEvent(acc, ev)) return fail('Not allowed', 403);
+        await ghl.deleteRecord(O.events, id);
+        const subs = await ghl.searchRecords(O.subtasks, { query: id, pageLimit: 100 });
+        for (const t of (subs.records || []).filter(t => t.properties?.event_id === id)) await ghl.deleteRecord(O.subtasks, t.id);
         return json({ ok: true });
       }
     }
@@ -275,12 +283,12 @@ export default async (req, context) => {
     if (res === 'shopify-events' && req.method === 'GET') {
       const events = await ghl.allRecords(O.events);
       const linked = new Set(events.flatMap(e => gidList(e.properties?.shopify_event_gid)));
-      return json((await shopifyEvents(ghl)).map(e => ({ ...e, linked: e.gids.some(g => linked.has(g)) })));
+      return json((await shopifyEvents(ghl, settings)).map(e => ({ ...e, linked: e.gids.some(g => linked.has(g)) })));
     }
     if (res === 'shopify-import' && req.method === 'POST') {
       mustAdmin();
       const wanted = new Set(body.ids || []);
-      const list = (await shopifyEvents(ghl)).filter(e => wanted.has(e.id));
+      const list = (await shopifyEvents(ghl, settings)).filter(e => wanted.has(e.id));
       const hierarchy = structuredClone(settings.hierarchy || { projects: [] });
       let project = hierarchy.projects.find(p => p.id === 'p_events') || hierarchy.projects[0];
       const created = [];
