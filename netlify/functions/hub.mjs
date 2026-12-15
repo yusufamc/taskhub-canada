@@ -71,8 +71,8 @@ async function venueContact(ghl, v) {
 }
 const allEvents = async ghl => (await ghl.allRecords(O.events)).map(flat).filter(e => e.archived !== 'true');
 const childrenOf = (evs, id) => evs.filter(e => e.parent_id === id);
-async function refreshSales(ghl, ev, settings, discover = false) {
-  const evs = await allEvents(ghl);
+async function refreshSales(ghl, ev, settings, discover = false, fresh = []) {
+  const evs = await allEvents(ghl); for (const f of fresh) if (!evs.some(e => e.id === f.id)) evs.push(f); // new records can lag in GHL search
   const parent = ev.parent_id ? evs.find(e => e.id === ev.parent_id) : { ...(evs.find(e => e.id === ev.id) || {}), ...ev };
   // sessions already linked to a different location are never pulled in
   const elsewhere = new Set(evs.filter(e => e.id !== parent.id && !e.parent_id).flatMap(e => gidList(e.shopify_event_gid)));
@@ -185,7 +185,7 @@ export default async (req, context) => {
         if (childrenOf(await allEvents(ghl), id).some(c => c.workshop_type === t.key)) return fail(`${t.label} already exists for this location`);
         const c = flat((await ghl.createRecord(O.events, clean({ name: `${t.label} — ${parent.name}`, parent_id: id, workshop_type: t.key, event_code: await nextEventCode(ghl, settingIds, user), project_id: parent.project_id, folder_id: parent.folder_id, list_id: parent.list_id, team_id: parent.team_id, status: parent.status, sessions_json: parent.sessions_json || '[]', capacity: parent.capacity, city: parent.city, province: parent.province, start_date: parent.start_date, end_date: parent.end_date, archived: 'false', listing_status: 'Not yet' }))).record);
         await logActivity(ghl, { event_id: id, type: 'created', user, summary: `${user.name} added ${t.label} to ${parent.name}` });
-        await refreshSales(ghl, parent, settings).catch(() => {});
+        await refreshSales(ghl, parent, settings, false, [c]);
         return json(await getEv(c.id));
       }
       if (req.method === 'POST' && !id) {
@@ -196,7 +196,7 @@ export default async (req, context) => {
         const ev = flat((await ghl.createRecord(O.events, props)).record);
         await logActivity(ghl, { event_id: ev.id, type: 'created', user, summary: `${user.name} created ${props.name}`, mentions: String(props.assignees || '').split(',') });
         if (!props.parent_id && (props.venue_address || props.city)) await geoAndProximity(ghl, { ...props, id: ev.id }, settings).catch(() => {});
-        if (props.shopify_event_gid) await refreshSales(ghl, { ...props, id: ev.id }, settings).catch(() => {});
+        if (props.shopify_event_gid) await refreshSales(ghl, { ...props, id: ev.id }, settings, false, [{ ...props, id: ev.id }]).catch(() => {});
         return json(await getEv(ev.id));
       }
       if (req.method === 'PUT' && id) {
@@ -360,11 +360,11 @@ export default async (req, context) => {
             project_id: project.id, folder_id: folder.id, list_id: lst.id, team_id: settings.teams?.[0]?.id, status: 'live', start_date: dated ? e.first : undefined, end_date: /^\d{4}-\d{2}-\d{2}$/.test(e.last || '') ? e.last : undefined,
             capacity: capacity || undefined, sessions_json: JSON.stringify(e.sessions.filter(s => s.date).map(s => ({ date: s.date, time: s.time, capacity, open: true }))), venue_address: e.venue_address, ...v,
             shopify_event_gid: e.gids.join(','), shopify_product_handle: e.handles.join(','), archived: 'false', listing_status: 'Listed', venue_notes: `Imported from Shopify. Products: ${e.products.join(', ')}` });
-          const evId = (await ghl.createRecord(O.events, props)).record.id;
+          const evId = (await ghl.createRecord(O.events, props)).record.id; const made = [];
           for (const t of settings.workshop_types || []) if (e.products.some(p => matches(p, t))) {
-            await ghl.createRecord(O.events, clean({ name: `${t.label} — ${props.name}`, parent_id: evId, workshop_type: t.key, event_code: await nextEventCode(ghl, settingIds, user), project_id: props.project_id, folder_id: props.folder_id, list_id: props.list_id, team_id: props.team_id, status: 'live', sessions_json: props.sessions_json, capacity: props.capacity, start_date: props.start_date, end_date: props.end_date, city: props.city, province: props.province, archived: 'false', listing_status: 'Listed', shopify_product_handle: e.handles.filter(h => h.includes(t.match || t.key)).join(',') }));
+            made.push(flat((await ghl.createRecord(O.events, clean({ name: `${t.label} — ${props.name}`, parent_id: evId, workshop_type: t.key, event_code: await nextEventCode(ghl, settingIds, user), project_id: props.project_id, folder_id: props.folder_id, list_id: props.list_id, team_id: props.team_id, status: 'live', sessions_json: props.sessions_json, capacity: props.capacity, start_date: props.start_date, end_date: props.end_date, city: props.city, province: props.province, archived: 'false', listing_status: 'Listed', shopify_product_handle: e.handles.filter(h => h.includes(t.match || t.key)).join(',') }))).record));
           }
-          await refreshSales(ghl, { ...props, id: evId }, settings);
+          await refreshSales(ghl, { ...props, id: evId }, settings, false, [{ ...props, id: evId }, ...made]);
           await geoAndProximity(ghl, { ...props, id: evId }, settings).catch(() => {});
           created.push(evId);
         } catch (err) { failed.push(`${e.city || e.venue_address || e.id}: ${err.message.slice(0, 200)}`); }
