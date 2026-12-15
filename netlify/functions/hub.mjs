@@ -59,7 +59,9 @@ function validate(props) {
   return errs;
 }
 async function nextEventCode(ghl, ids, user) {
-  const { s } = await loadSettings(ghl); const c = s.id_counter || { next: 1, prefix: 'CAN' };
+  // read the counter record directly: GHL search can lag a few seconds, which gave two new events the same code
+  const rec = ids.id_counter ? (await ghl.getRecord(O.settings, ids.id_counter)).record : null;
+  const c = safeJson(rec?.properties?.value_json, null) || (await loadSettings(ghl)).s.id_counter || { next: 1, prefix: 'CAN' };
   await saveSetting(ghl, ids, 'id_counter', { ...c, next: c.next + 1 }, user.id);
   return `${c.prefix}-${String(c.next).padStart(4, '0')}`;
 }
