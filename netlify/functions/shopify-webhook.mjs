@@ -28,7 +28,7 @@ export default async (req, context) => {
       if (!bookings.length) return;
       const ghl = new GHL({ token: env('GHL_TOKEN'), locationId: env('GHL_LOCATION_ID') });
       const r = await saveBookings(ghl, bookings);
-      await refreshByGids(ghl, bookings.map(b => b.event_gid)); // keep event ticket counts current
+      await refreshByGids(ghl, bookings.map(b => b.event_gid), bookings); // keep event ticket counts current
       console.log(`[taskhub] ${topic} ${orderGid}`, JSON.stringify(r));
     } catch (e) {
       console.error(`[taskhub] ${topic} ${orderGid} failed: ${e.message}`);
